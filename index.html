@@ -1,0 +1,1245 @@
+<!DOCTYPE html>
+<!--
+================================================================
+ LARDER — personal recipe manager (single user, not for sale)
+ Single-file PWA: HTML + CSS + vanilla JS. No frameworks, no build.
+ Storage: IndexedDB in this browser only. No backend, no accounts,
+ no analytics. All IndexedDB access goes through the DB wrapper.
+ Companion file: sw.js (offline cache). index.html registers it if
+ it is deployed in the same folder; without it the app still works
+ online.
+
+ CHANGELOG
+ v0.1.1  2026-11-27  schema v1 (no schema change)
+   - Android: system back / swipe-back now asks before discarding
+     unsaved editor changes (was silently lost).
+   - Android: manifest icons at 192px and 512px (any + maskable)
+     so Chrome offers a full "Install app".
+   - Settings storage text made platform-neutral (Chrome + Safari).
+
+ v0.1.0  2026-11-27  schema v1 (first release)
+   - Core: IndexedDB wrapper with versioned migrations; full JSON
+     backup export (share sheet / download) and import (merge or
+     replace) in Settings; persistent-storage request; service
+     worker registration; home-screen icon and manifest.
+   - M1 Recipe library: create, edit, delete recipes with photo
+     (resized on device), source URL, servings, prep/cook time,
+     ingredients (qty, unit, item, note), steps (optional timer),
+     tags, collections, rating, notes. Search by title, tag, or
+     ingredient; collection filter; sort.
+   - M2 Import: (a) paste recipe JSON from the project chat (one
+     recipe, an array, or {recipes:[...]}); its "review" array is
+     shown before saving. (b) paste plain text, parsed in-app
+     (sections, sub-groups, quantities, fractions, ranges, units,
+     servings, times, source URL). Every import opens in the
+     editor for checking before it is saved.
+================================================================
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#2f5d50" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121614" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Larder">
+<meta name="referrer" content="no-referrer">
+<!-- CSP: no third-party scripts. connect-src includes USDA FoodData Central for M8. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.nal.usda.gov; manifest-src 'self' data:; worker-src 'self'">
+<title>Larder</title>
+<style>
+/* ================= THEME ================= */
+:root{
+  --bg:#f7f5f0; --surface:#ffffff; --surface2:#efece4; --text:#1d1d1b; --muted:#5c5b55;
+  --line:#d6d2c6; --accent:#2f5d50; --accent-text:#ffffff; --danger:#a3312a; --warn-bg:#fff3d6;
+  --warn-text:#6b4600; --star:#b7791f; --focus:#1f6feb;
+  font:17px/1.45 -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#121614; --surface:#1b211e; --surface2:#252c29; --text:#ecebe6; --muted:#a9a79f;
+    --line:#38413d; --accent:#7fbfa9; --accent-text:#0c1411; --danger:#f2928a; --warn-bg:#3a2f14;
+    --warn-text:#f3d08a; --star:#e9b949; --focus:#79b8ff;
+  }
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+a{color:var(--accent)}
+h1,h2,h3{line-height:1.2}
+h2{font-size:1.1rem;margin:22px 0 8px}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.sr{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.muted{color:var(--muted)}
+.small{font-size:.85rem}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.between{justify-content:space-between}
+
+/* ================= LAYOUT ================= */
+.top{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:8px;
+  padding:calc(env(safe-area-inset-top) + 6px) 12px 6px;background:var(--bg);border-bottom:1px solid var(--line)}
+.top h1{font-size:1.15rem;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main{padding:12px 16px 24px;max-width:760px;margin:0 auto}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:10;display:flex;background:var(--surface);
+  border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav.tabs button{flex:1;min-height:56px;background:none;border:0;color:var(--muted);font:inherit;font-size:.8rem;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer}
+nav.tabs button[aria-current="page"]{color:var(--accent);font-weight:600}
+nav.tabs svg{width:24px;height:24px}
+.foot{margin:32px 0 8px;text-align:center;color:var(--muted);font-size:.8rem}
+
+/* ================= CONTROLS ================= */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;min-width:44px;padding:0 16px;
+  border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);font:inherit;
+  text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.btn.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent);font-weight:600}
+.btn.danger{color:var(--danger);border-color:var(--danger)}
+.btn.block{display:flex;width:100%;margin:8px 0}
+.btn.icon{padding:0;width:44px}
+.btn:disabled{opacity:.5}
+label{display:block;font-size:.9rem;color:var(--muted);margin:12px 0 4px}
+label.inline{display:inline-flex;align-items:center;gap:6px;margin:0}
+input,select,textarea{font:inherit;font-size:1rem;color:var(--text);background:var(--surface);border:1px solid var(--line);
+  border-radius:10px;padding:9px 12px;min-height:44px;width:100%}
+label.inline select{width:auto}
+textarea{min-height:96px;resize:vertical;line-height:1.4}
+input[aria-invalid="true"],textarea[aria-invalid="true"]{border-color:var(--danger);border-width:2px}
+input[type="checkbox"]{width:24px;height:24px;min-height:0;margin:0;accent-color:var(--accent)}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;color:var(--text);margin:8px 0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:4px 16px 14px;margin:12px 0}
+.notice{background:var(--warn-bg);color:var(--warn-text);border-radius:12px;padding:10px 14px;margin:12px 0}
+.notice ul{margin:6px 0 0;padding-left:20px}
+.error{background:var(--warn-bg);color:var(--danger);border-radius:12px;padding:10px 14px;margin:12px 0;font-weight:600}
+
+/* ================= LIBRARY ================= */
+.seg{display:flex;margin:8px 0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{flex:1;min-height:44px;border:0;background:var(--surface);color:var(--text);font:inherit;font-size:.9rem;cursor:pointer}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-text);font-weight:600}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:4px 0 8px;-webkit-overflow-scrolling:touch}
+.chip{flex:none;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:var(--surface);
+  color:var(--text);font:inherit;font-size:.9rem;cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+.cards{list-style:none;margin:8px 0;padding:0}
+.cards li{margin:0 0 10px}
+.card-link{display:flex;gap:12px;align-items:center;padding:8px;border-radius:14px;background:var(--surface);
+  border:1px solid var(--line);color:var(--text);text-decoration:none;min-height:88px}
+.thumb{width:72px;height:72px;border-radius:10px;object-fit:cover;flex:none;background:var(--surface2);
+  display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:1.6rem}
+.card-link strong{display:block;font-size:1rem}
+.card-link .sub{display:block;font-size:.85rem;color:var(--muted)}
+.empty{text-align:center;padding:32px 8px}
+
+/* ================= RECIPE VIEW ================= */
+.hero{width:100%;max-height:340px;object-fit:cover;border-radius:14px;display:block}
+.rtitle{font-size:1.5rem;margin:14px 0 4px}
+.stars{display:flex;gap:2px;margin:4px 0}
+.stars button{width:44px;height:44px;border:0;background:none;font-size:1.6rem;color:var(--star);cursor:pointer;padding:0}
+.ings,.steps{padding-left:22px;margin:0}
+.ings li{margin:6px 0}
+.ings .q{font-weight:600}
+.steps li{margin:10px 0;padding-left:4px}
+.badge{display:inline-block;font-size:.8rem;background:var(--surface2);border-radius:8px;padding:2px 8px;margin-left:4px;white-space:nowrap}
+.notes{white-space:pre-wrap}
+.taglist{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+
+/* ================= EDITOR ================= */
+.photo-box{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.photo-box img{width:96px;height:96px;object-fit:cover;border-radius:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.grid3 label{margin-top:8px}
+.item-row{border:1px solid var(--line);border-radius:12px;padding:6px 10px 10px;margin:10px 0;background:var(--surface)}
+.item-row legend{font-size:.85rem;color:var(--muted);padding:0 4px}
+.ing-grid{display:grid;grid-template-columns:5.5rem 6.5rem 1fr;gap:8px}
+.ing-grid .span{grid-column:1 / -1}
+.ing-grid label,.item-row label{margin:4px 0 2px}
+.row-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}
+.sticky-actions{position:sticky;bottom:calc(64px + env(safe-area-inset-bottom));background:var(--bg);padding:10px 0;
+  display:flex;gap:8px;border-top:1px solid var(--line);margin-top:20px}
+.sticky-actions .btn{flex:1}
+
+/* ================= TOAST ================= */
+#toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(64px + env(safe-area-inset-top));z-index:20;
+  background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;max-width:90vw;display:none}
+#toast.show{display:block}
+</style>
+</head>
+<body>
+<header class="top">
+  <button type="button" id="back" class="btn icon" aria-label="Back" hidden>‹</button>
+  <h1 id="view-title">Larder</h1>
+  <div id="top-actions" class="row"></div>
+</header>
+<main id="main" tabindex="-1"><p class="muted">Loading…</p></main>
+<nav class="tabs" aria-label="Main">
+  <button type="button" data-go="#/library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/></svg>Recipes</button>
+  <button type="button" data-go="#/import"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Import</button>
+  <button type="button" data-go="#/settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>Settings</button>
+</nav>
+<div id="toast" role="status" aria-live="polite"></div>
+<datalist id="unit-list"></datalist>
+
+<script>
+'use strict';
+/* ================================================================
+   CONSTANTS
+   ================================================================ */
+const APP_VERSION = '0.1.1';
+const SCHEMA_VERSION = 1;          // IndexedDB version == schema version
+const DB_NAME = 'larder';
+
+/* ==== PARSERS START (pure functions, no DOM — unit-tested) ==== */
+
+/* ---------- Quantities ---------- */
+const FRAC_CHARS = '¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞';
+const UNI_FRAC = {'¼':1/4,'½':1/2,'¾':3/4,'⅐':1/7,'⅑':1/9,'⅒':1/10,'⅓':1/3,'⅔':2/3,'⅕':1/5,'⅖':2/5,
+  '⅗':3/5,'⅘':4/5,'⅙':1/6,'⅚':5/6,'⅛':1/8,'⅜':3/8,'⅝':5/8,'⅞':7/8};
+
+/** "1 1/2", "1½", "½", "0.75", 2 -> number. Anything else -> null. */
+function parseQty(v){
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
+  let s = String(v).trim().replace(/⁄/g, '/');
+  if (!s) return null;
+  s = s.replace(new RegExp('[' + FRAC_CHARS + ']', 'g'), m => ' ' + UNI_FRAC[m] + ' ');
+  let total = 0;
+  for (const p of s.trim().split(/\s+/)){
+    let m;
+    if ((m = p.match(/^(\d+)\/(\d+)$/))){ if (+m[2] === 0) return null; total += m[1] / m[2]; }
+    else if (/^\d*\.?\d+$/.test(p)) total += parseFloat(p);
+    else return null;
+  }
+  return Math.round(total * 10000) / 10000;
+}
+
+const FRAC_TABLE = [[0,''],[1/8,'⅛'],[1/4,'¼'],[1/3,'⅓'],[3/8,'⅜'],[1/2,'½'],[5/8,'⅝'],[2/3,'⅔'],[3/4,'¾'],[7/8,'⅞'],[1,'']];
+const FRAC_ASCII = {'⅛':'1/8','¼':'1/4','⅓':'1/3','⅜':'3/8','½':'1/2','⅝':'5/8','⅔':'2/3','¾':'3/4','⅞':'7/8'};
+/** number -> "1½" (display) or "1 1/2" (ascii, for inputs). Non-kitchen fractions -> decimal. */
+function fmtQty(q, ascii = false){
+  if (q === null || q === undefined || q === '' || !Number.isFinite(+q)) return '';
+  q = +q;
+  let whole = Math.floor(q + 1e-9);
+  const frac = q - whole;
+  let best = null;
+  for (const f of FRAC_TABLE){ if (Math.abs(frac - f[0]) < 0.02){ best = f; break; } }
+  if (!best) return String(Math.round(q * 100) / 100);
+  let g = best[1];
+  if (best[0] === 1){ whole += 1; g = ''; }
+  if (ascii) g = FRAC_ASCII[g] || '';
+  if (!whole) return g || '0';
+  if (!g) return String(whole);
+  return ascii ? whole + ' ' + g : whole + g;
+}
+
+/* ---------- Units ---------- */
+const UNIT_ALIASES = {
+  cup:['cup','cups','c'], tbsp:['tbsp','tbsps','tbs','tbl','tbls','tablespoon','tablespoons'],
+  tsp:['tsp','tsps','teaspoon','teaspoons'], 'fl oz':[], oz:['oz','ounce','ounces'],
+  lb:['lb','lbs','pound','pounds'], g:['g','gr','gram','grams','gramme','grammes'],
+  kg:['kg','kgs','kilogram','kilograms'], mg:['mg','milligram','milligrams'],
+  ml:['ml','milliliter','milliliters','millilitre','millilitres'], l:['l','liter','liters','litre','litres'],
+  pt:['pt','pint','pints'], qt:['qt','quart','quarts'], gal:['gal','gallon','gallons'],
+  pinch:['pinch','pinches'], dash:['dash','dashes'], drop:['drop','drops'],
+  clove:['clove','cloves'], can:['can','cans','tin','tins'], jar:['jar','jars'],
+  package:['package','packages','pkg','pkgs','packet','packets'], bag:['bag','bags'], box:['box','boxes'],
+  stick:['stick','sticks'], slice:['slice','slices'], bunch:['bunch','bunches'], head:['head','heads'],
+  sprig:['sprig','sprigs'], stalk:['stalk','stalks'], piece:['piece','pieces','pc','pcs'],
+  handful:['handful','handfuls'], sheet:['sheet','sheets']
+};
+const UNIT_LOOKUP = new Map();
+for (const [canon, aliases] of Object.entries(UNIT_ALIASES)) for (const a of aliases) UNIT_LOOKUP.set(a, canon);
+const SIZE_UNITS = new Set(['can','jar','package','bag','box']);
+
+/** Match a unit at the start of s. Returns [canonicalUnit, rest] or null. */
+function matchUnit(s){
+  let m = s.match(/^(?:fl\.?\s*oz\.?|fluid\s+ounces?)(?=[\s,)]|$)\s*/i);
+  if (m) return ['fl oz', s.slice(m[0].length)];
+  m = s.match(/^([A-Za-z]+)\.?(?=[\s,)]|$)\s*/);
+  if (!m) return null;
+  const w = m[1];
+  if (w === 'T') return ['tbsp', s.slice(m[0].length)];
+  if (w === 't') return ['tsp', s.slice(m[0].length)];
+  const c = UNIT_LOOKUP.get(w.toLowerCase());
+  return c ? [c, s.slice(m[0].length)] : null;
+}
+
+/* ---------- Ingredient line ---------- */
+const QTY_PART = '(?:\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+(?:\\.\\d+)?(?:\\s*[' + FRAC_CHARS + '])?|[' + FRAC_CHARS + '])';
+const QTY_RE = new RegExp('^(' + QTY_PART + ')(?:\\s*(?:-|–|—|to)\\s*(' + QTY_PART + '))?(?=[\\s(]|[A-Za-z]|$)\\s*');
+const BULLET_RE = /^\s*(?:[-*•▢□☐●◦·▪]+|\d+[.)](?=\s))\s*/;
+
+/** "1 (14 oz) can tomatoes, drained" -> {ing:{qty,unit,item,note,aisle}, review:[]} */
+function parseIngredientLine(line, groupLabel = ''){
+  const review = [];
+  let s = String(line).replace(BULLET_RE, '').trim();
+  const original = s;
+  let qty = null, unit = '';
+  const notes = [];
+  const m = s.match(QTY_RE);
+  if (m){
+    qty = parseQty(m[1]);
+    if (m[2]){
+      notes.push('range ' + m[1].trim() + '–' + m[2].trim());
+      review.push('"' + original + '": range given; qty set to the low end (' + m[1].trim() + ')');
+    }
+    s = s.slice(m[0].length);
+  }
+  let pm = s.match(/^\(([^)]*)\)\s*/);                       // "1 (14 oz) can ..."
+  if (pm){ notes.push(pm[1].trim()); s = s.slice(pm[0].length); }
+  const u = matchUnit(s);
+  if (u && (qty !== null || /^of\s/i.test(u[1]))){ unit = u[0]; s = u[1]; }
+  pm = s.match(/^\(([^)]*)\)\s*/);                           // "1 can (14 oz) ..."
+  if (pm){ notes.push(pm[1].trim()); s = s.slice(pm[0].length); }
+  s = s.replace(/^of\s+/i, '');
+  s = s.replace(/\s*\(([^)]*)\)\s*/g, (_, x) => { notes.push(x.trim()); return ' '; }).trim();
+  const ci = s.indexOf(',');
+  if (ci > -1){ notes.push(s.slice(ci + 1).trim()); s = s.slice(0, ci).trim(); }
+  if (groupLabel) notes.push(groupLabel);
+  const item = s.trim();
+  if (unit && SIZE_UNITS.has(unit) && !notes.some(n => /\d/.test(n)))
+    review.push('"' + original + '": ' + unit + ' size not given');
+  if (!item) review.push('"' + original + '": no ingredient name found');
+  return { ing: { qty, unit, item, note: notes.filter(Boolean).join('; '), aisle: '' }, review };
+}
+
+/* ---------- Durations / timers ---------- */
+/** "1 hr 10 min", "PT1H10M", "45", 45 -> minutes (number) or null */
+function parseDurationMin(v){
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? Math.round(v) : null;
+  const s = String(v).trim();
+  let m = s.match(/^P(?:\d+D)?T?(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+)S)?$/i);
+  if (m && (m[1] || m[2] || m[3])) return Math.round((+m[1] || 0) * 60 + (+m[2] || 0) + (+m[3] || 0) / 60);
+  if (/^\d+(?:\.\d+)?$/.test(s)) return Math.round(+s);
+  let total = 0, found = false;
+  const re = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b/gi;
+  while ((m = re.exec(s))){ found = true; total += /^h/i.test(m[2]) ? m[1] * 60 : +m[1]; }
+  return found ? Math.round(total) : null;
+}
+
+/** First duration in a step's text -> seconds (low end of a range). "1 hour 15 minutes" is summed. */
+function detectTimerSec(text){
+  const re = /(\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*\d+(?:\.\d+)?)?\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/gi;
+  const m = re.exec(String(text || ''));
+  if (!m) return null;
+  const toSec = (n, u) => /^h/i.test(u) ? n * 3600 : /^m/i.test(u) ? n * 60 : +n;
+  let sec = toSec(+m[1], m[2]);
+  if (/^h/i.test(m[2])){
+    const m2 = String(text).slice(re.lastIndex).match(/^\s*(?:and\s+)?(\d+(?:\.\d+)?)\s*(minutes?|mins?)\b/i);
+    if (m2) sec += toSec(+m2[1], m2[2]);
+  }
+  return Math.round(sec);
+}
+
+/* ---------- Plain-text recipe ---------- */
+const H_ING = /^(?:ingredients?|what you(?:'|’)?ll need|you(?:'|’)?ll need)\s*:?$/i;
+const H_STEP = /^(?:instructions?|directions?|method|steps?|preparation|procedure|how to make(?: it)?)\s*:?$/i;
+const H_NOTE = /^(?:notes?|tips?|recipe notes?|cook(?:'|’)?s notes?)\s*:?$/i;
+const H_SKIP = /^(?:nutrition(?: facts| information| info)?|equipment)\s*:?$/i;
+
+/** Plain text -> {recipe (partial), review[]} */
+function parseRecipeText(text, sourceUrl = ''){
+  const review = [];
+  const r = { title: '', sourceUrl: '', servings: null, prepMin: null, cookMin: null, ingredients: [], steps: [], notes: '' };
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/[ \t ]+/g, ' ').trim());
+  let section = null, group = '', sawHeader = false;
+  const ing = [], steps = [], notes = [], loose = [];
+  for (const line of lines){
+    if (!line) continue;
+    let m;
+    if (/^https?:\/\/\S+$/i.test(line)){ if (!r.sourceUrl) r.sourceUrl = line; continue; }
+    if ((m = line.match(/^(?:serves|servings|yields?|makes)\s*:?\s*(?:about\s*)?(\d+)/i))){ r.servings = +m[1]; continue; }
+    if ((m = line.match(/^prep(?:aration)?\s*time\s*:?\s*(.*\d.*)$/i) || line.match(/^prep\s*:\s*(.*\d.*)$/i))){ r.prepMin = parseDurationMin(m[1]); continue; }
+    if ((m = line.match(/^cook(?:ing)?\s*time\s*:?\s*(.*\d.*)$/i) || line.match(/^cook\s*:\s*(.*\d.*)$/i))){ r.cookMin = parseDurationMin(m[1]); continue; }
+    if (/^total\s*(?:time)?\s*:?\s*.*\d/i.test(line) && line.length < 40) continue;
+    if (H_ING.test(line)){ section = 'ing'; group = ''; sawHeader = true; continue; }
+    if (H_STEP.test(line)){ section = 'step'; sawHeader = true; continue; }
+    if (H_NOTE.test(line)){ section = 'note'; sawHeader = true; continue; }
+    if (H_SKIP.test(line)){ section = 'skip'; sawHeader = true; review.push('"' + line.replace(/:$/, '') + '" section ignored'); continue; }
+    if (!r.title && !section){ r.title = line.replace(/^#+\s*/, ''); continue; }
+    if (section === 'ing'){
+      const bare = line.replace(BULLET_RE, '');
+      if (!QTY_RE.test(bare) && (/:$/.test(line) || /^for the\b/i.test(line))){ group = line.replace(/:$/, '').trim(); continue; }
+      ing.push([line, group]); continue;
+    }
+    if (section === 'step'){ if (/^step\s*\d+\s*:?$/i.test(line)) continue; steps.push(line); continue; }
+    if (section === 'note'){ notes.push(line); continue; }
+    if (section === 'skip') continue;
+    loose.push(line);
+  }
+  if (!sawHeader && loose.length){
+    review.push('No "Ingredients" / "Instructions" headings found; lines were sorted by guess. Check both lists.');
+    for (const l of loose){
+      const bare = l.replace(BULLET_RE, '');
+      if (/^(?:\d+[.)](?:\s|$)|step\s*\d+)/i.test(l)) steps.push(l);
+      else if (QTY_RE.test(bare) && bare.length < 80) ing.push([l, '']);
+      else if (/^[-*•▢□☐●◦·▪]/.test(l) && l.length < 60) ing.push([l, '']);
+      else steps.push(l);
+    }
+  } else if (loose.length){
+    notes.unshift(...loose);
+    review.push(loose.length + ' line(s) outside any section were put in Notes.');
+  }
+  for (const [l, g] of ing){
+    const p = parseIngredientLine(l, g);
+    if (p.ing.item || p.ing.qty !== null) r.ingredients.push(p.ing);
+    review.push(...p.review);
+  }
+  for (const l of steps){
+    const t = l.replace(/^(?:step\s*\d+\s*[:.)-]?|\d+[.)](?=\s|$))\s*/i, '').trim();
+    if (t) r.steps.push({ text: t, timerSec: detectTimerSec(t) });
+  }
+  r.notes = notes.join('\n');
+  if (sourceUrl) r.sourceUrl = sourceUrl;
+  if (!r.title) review.push('No title found');
+  if (!r.ingredients.length) review.push('No ingredients found');
+  if (!r.steps.length) review.push('No steps found');
+  return { recipe: r, review };
+}
+
+/* ---------- Recipe normalization (schema v1) ---------- */
+function uid(){
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return 'r-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+const nowISO = () => new Date().toISOString();
+const str = v => (v === null || v === undefined) ? '' : String(v);
+const isISODate = v => typeof v === 'string' && !isNaN(Date.parse(v));
+function toList(v){
+  if (Array.isArray(v)) return v.map(x => str(x).trim()).filter(Boolean);
+  if (typeof v === 'string') return v.split(',').map(x => x.trim()).filter(Boolean);
+  return [];
+}
+const uniq = arr => [...new Set(arr)];
+const isHttpUrl = s => /^https?:\/\/[^\s]+$/i.test(str(s));
+
+function blankRecipe(){
+  const t = nowISO();
+  return { id: uid(), title: '', photo: '', sourceUrl: '', servings: null, prepMin: null, cookMin: null,
+    ingredients: [], steps: [], tags: [], collections: [], rating: 0, notes: '', nutrition: {},
+    createdAt: t, updatedAt: t };
+}
+
+/**
+ * Coerce any object into a schema-v1 recipe.
+ * opts.newId: assign fresh id + timestamps (chat imports). Otherwise keep id/timestamps (backups).
+ * Returns {recipe, issues[], review[]} — issues = problems found here, review = the source's own review array.
+ */
+function normalizeRecipe(input, opts = {}){
+  const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+  const issues = [];
+  const r = blankRecipe();
+  if (!opts.newId){
+    if (typeof src.id === 'string' && src.id) r.id = src.id;
+    if (isISODate(src.createdAt)) r.createdAt = src.createdAt;
+    if (isISODate(src.updatedAt)) r.updatedAt = src.updatedAt;
+  }
+  r.title = str(src.title || src.name).trim();
+  if (!r.title) issues.push('Missing title');
+
+  const photo = str(src.photo || src.image).trim();
+  if (photo){
+    if (/^(https:\/\/|data:image\/)/i.test(photo)) r.photo = photo;
+    else issues.push('Photo ignored (not an https or embedded image)');
+  }
+  const url = str(src.sourceUrl || src.url).trim();
+  if (url){ if (isHttpUrl(url)) r.sourceUrl = url; else issues.push('Source URL ignored (not http/https): ' + url); }
+
+  const sv = src.servings ?? src.yield;
+  if (sv !== undefined && sv !== null && sv !== ''){
+    const n = typeof sv === 'number' ? sv : parseFloat(String(sv).match(/\d+(?:\.\d+)?/)?.[0]);
+    if (Number.isFinite(n) && n > 0) r.servings = n; else issues.push('Servings not a number: ' + sv);
+  }
+  for (const [k, alt] of [['prepMin', 'prepTime'], ['cookMin', 'cookTime']]){
+    const v = src[k] ?? src[alt];
+    if (v !== undefined && v !== null && v !== ''){
+      const n = parseDurationMin(v);
+      if (n !== null) r[k] = n; else issues.push(k + ' not understood: ' + v);
+    }
+  }
+
+  const ings = Array.isArray(src.ingredients) ? src.ingredients : [];
+  ings.forEach((x, i) => {
+    if (typeof x === 'string'){
+      const p = parseIngredientLine(x);
+      issues.push(...p.review);
+      if (p.ing.item || p.ing.qty !== null) r.ingredients.push(p.ing);
+      return;
+    }
+    if (!x || typeof x !== 'object') return;
+    const ing = { qty: null, unit: str(x.unit).trim(), item: str(x.item || x.name).trim(), note: str(x.note).trim(), aisle: str(x.aisle).trim() };
+    if (x.qty !== undefined && x.qty !== null && x.qty !== ''){
+      const q = parseQty(x.qty);
+      if (q === null){
+        issues.push('Ingredient ' + (i + 1) + ' (' + (ing.item || '?') + '): qty "' + x.qty + '" is not a number; moved to note');
+        ing.note = [str(x.qty), ing.note].filter(Boolean).join('; ');
+      } else ing.qty = q;
+    }
+    if (ing.item || ing.qty !== null || ing.note) r.ingredients.push(ing);
+  });
+
+  const steps = Array.isArray(src.steps) ? src.steps : (Array.isArray(src.instructions) ? src.instructions : []);
+  for (const x of steps){
+    const text = typeof x === 'string' ? x.trim() : str(x && x.text).trim();
+    if (!text) continue;
+    let t = (x && typeof x === 'object' && x.timerSec !== undefined && x.timerSec !== null && x.timerSec !== '') ? Number(x.timerSec) : NaN;
+    if (!Number.isFinite(t) || t <= 0) t = (x && typeof x === 'object' && 'timerSec' in x) ? null : detectTimerSec(text);
+    r.steps.push({ text, timerSec: t || null });
+  }
+
+  r.tags = uniq(toList(src.tags).map(t => t.toLowerCase()));
+  r.collections = uniq(toList(src.collections));
+  const rating = Math.round(Number(src.rating));
+  r.rating = Number.isFinite(rating) ? Math.min(5, Math.max(0, rating)) : 0;
+  r.notes = str(src.notes);
+  r.nutrition = (src.nutrition && typeof src.nutrition === 'object' && !Array.isArray(src.nutrition)) ? src.nutrition : {};
+
+  const review = (Array.isArray(src.review) ? src.review : []).map(x => {
+    if (typeof x === 'string') return x;
+    if (x && typeof x === 'object'){
+      const field = x.field || x.item || x.ingredient || '';
+      const msg = x.issue || x.note || x.message || x.reason || JSON.stringify(x);
+      return (field ? field + ': ' : '') + msg;
+    }
+    return str(x);
+  }).filter(Boolean);
+  return { recipe: r, issues, review };
+}
+
+/** Accept chat JSON in any reasonable wrapper. Returns {recipes:[{recipe,issues,review}], error} */
+function parseRecipeJSON(text){
+  let s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  let data;
+  try { data = JSON.parse(s); }
+  catch (e1){
+    const a = s.search(/[[{]/), b = Math.max(s.lastIndexOf('}'), s.lastIndexOf(']'));
+    try { if (a < 0 || b <= a) throw e1; data = JSON.parse(s.slice(a, b + 1)); }
+    catch (e2){ return { recipes: [], error: 'Not valid JSON: ' + e1.message }; }
+  }
+  let list, topReview = [];
+  if (Array.isArray(data)) list = data;
+  else if (data && Array.isArray(data.recipes)) list = data.recipes;
+  else if (data && data.recipe && typeof data.recipe === 'object'){ list = [data.recipe]; topReview = Array.isArray(data.review) ? data.review : []; }
+  else if (data && typeof data === 'object') list = [data];
+  else return { recipes: [], error: 'JSON is not a recipe object or list' };
+  if (data && data.kind === 'full-backup') return { recipes: [], error: 'This is a full backup file. Restore it from Settings > Import backup.' };
+  const recipes = list.map(x => {
+    const n = normalizeRecipe(x, { newId: true });
+    if (topReview.length) n.review.push(...normalizeRecipe({ review: topReview }).review);
+    return n;
+  });
+  if (!recipes.length) return { recipes: [], error: 'No recipes found in the JSON' };
+  return { recipes, error: null };
+}
+/* ==== PARSERS END ==== */
+
+/* ================================================================
+   DB — single IndexedDB wrapper. ALL reads and writes go through here.
+   To change the schema: bump SCHEMA_VERSION, add MIGRATIONS[n].
+   ================================================================ */
+const MIGRATIONS = {
+  // v1: initial schema
+  1(db){
+    db.createObjectStore('recipes', { keyPath: 'id' });
+    db.createObjectStore('meta', { keyPath: 'key' });   // {key, value}: schema info, lastExport
+  }
+};
+
+const DB = {
+  db: null,
+  open(){
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('IndexedDB not available'));
+      const req = indexedDB.open(DB_NAME, SCHEMA_VERSION);
+      req.onupgradeneeded = e => {
+        const db = req.result, tx = req.transaction;
+        for (let v = e.oldVersion + 1; v <= SCHEMA_VERSION; v++){
+          if (!MIGRATIONS[v]) throw new Error('Missing migration ' + v);
+          MIGRATIONS[v](db, tx);
+        }
+      };
+      req.onsuccess = () => {
+        this.db = req.result;
+        this.db.onversionchange = () => { this.db.close(); toast('Larder was updated in another tab. Reload this page.'); };
+        resolve(this.db);
+      };
+      req.onerror = () => reject(req.error);
+      req.onblocked = () => toast('Close other Larder tabs to finish updating.');
+    });
+  },
+  _req(r){ return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  _write(stores, fn){
+    return new Promise((res, rej) => {
+      const tx = this.db.transaction(stores, 'readwrite');
+      fn(tx);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error || new Error('Write aborted'));
+    });
+  },
+  getAll(store){ return this._req(this.db.transaction(store).objectStore(store).getAll()); },
+  get(store, key){ return this._req(this.db.transaction(store).objectStore(store).get(key)); },
+  put(store, obj){ return this._write([store], tx => tx.objectStore(store).put(obj)); },
+  putMany(store, arr){ return this._write([store], tx => { const s = tx.objectStore(store); arr.forEach(o => s.put(o)); }); },
+  del(store, key){ return this._write([store], tx => tx.objectStore(store).delete(key)); },
+  /** Replace a store's entire contents in ONE transaction (all-or-nothing). */
+  replaceAll(store, arr){ return this._write([store], tx => { const s = tx.objectStore(store); s.clear(); arr.forEach(o => s.put(o)); }); },
+  async getMeta(key){ const r = await this.get('meta', key); return r ? r.value : null; },
+  setMeta(key, value){ return this.put('meta', { key, value }); }
+};
+
+/* ================================================================
+   UI UTILITIES
+   ================================================================ */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const main = $('#main');
+function esc(s){ return str(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+let toastTimer;
+function toast(msg){
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+function fmtMin(m){
+  if (m === null || m === undefined) return '';
+  const h = Math.floor(m / 60), mm = m % 60;
+  return h ? h + ' h' + (mm ? ' ' + mm + ' min' : '') : mm + ' min';
+}
+function fmtTimer(sec){
+  if (!sec) return '';
+  if (sec < 60) return sec + ' s';
+  const m = sec / 60;
+  return m >= 60 ? fmtMin(Math.round(m)) : (Math.round(m * 10) / 10) + ' min';
+}
+const fmtDate = iso => { try { return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); } catch { return iso; } };
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const footer = () => '<footer class="foot">Larder v' + APP_VERSION + ' · schema ' + SCHEMA_VERSION + '</footer>';
+function metaLine(r){
+  const bits = [];
+  if (r.servings) bits.push('Serves ' + fmtQty(r.servings));
+  if (r.prepMin !== null) bits.push('Prep ' + fmtMin(r.prepMin));
+  if (r.cookMin !== null) bits.push('Cook ' + fmtMin(r.cookMin));
+  if (r.prepMin !== null && r.cookMin !== null) bits.push('Total ' + fmtMin(r.prepMin + r.cookMin));
+  return bits.join(' · ');
+}
+function starsHTML(rating, label = 'Rating'){
+  let h = '<div class="stars" role="group" aria-label="' + label + ': ' + rating + ' of 5">';
+  for (let i = 1; i <= 5; i++)
+    h += '<button type="button" data-star="' + i + '" aria-label="' + i + ' star' + (i > 1 ? 's' : '') + '" aria-pressed="' + (i <= rating) + '">' + (i <= rating ? '★' : '☆') + '</button>';
+  return h + '</div>';
+}
+
+/** Resize a picked photo on-device to max 1200px JPEG (keeps the DB small). */
+function fileToPhoto(file){
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const max = 1200, s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image')); };
+    img.src = url;
+  });
+}
+
+async function pasteInto(el){
+  try { const t = await navigator.clipboard.readText(); if (t){ el.value = t; el.dispatchEvent(new Event('input')); } }
+  catch { toast('Paste blocked. Long-press the box and choose Paste.'); }
+}
+
+/* ================================================================
+   STATE + ROUTER
+   ================================================================ */
+const state = {
+  recipes: [],                                         // in-memory cache, kept in sync with DB
+  lib: { q: '', scope: 'all', coll: '', sort: 'updated' },
+  draft: null, draftReview: [], draftIsNew: false,
+  pendingDraft: null, pendingBulk: null, pendingBackup: null,
+  dirty: false
+};
+const byId = id => state.recipes.find(r => r.id === id);
+function cacheUpsert(rec){ const i = state.recipes.findIndex(r => r.id === rec.id); if (i > -1) state.recipes[i] = rec; else state.recipes.push(rec); }
+
+function go(hash){
+  if (state.dirty && !confirm('Discard unsaved changes?')) return false;
+  state.dirty = false;
+  if (location.hash === hash) route(); else location.hash = hash;
+  return true;
+}
+function setNav(view){
+  const map = { library: '#/library', recipe: '#/library', edit: '#/library', new: '#/library', import: '#/import', settings: '#/settings' };
+  $$('nav.tabs button').forEach(b => { if (b.dataset.go === (map[view] || '#/library')) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+}
+function setHeader(title, opts = {}){
+  $('#view-title').textContent = title;
+  const back = $('#back');
+  back.hidden = !opts.back;
+  back.onclick = opts.back ? () => go(opts.back) : null;
+  const box = $('#top-actions'); box.innerHTML = '';
+  for (const a of (opts.actions || [])){
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn' + (a.primary ? ' primary' : '');
+    b.textContent = a.label; if (a.aria) b.setAttribute('aria-label', a.aria);
+    b.onclick = a.go ? () => go(a.go) : a.onClick;
+    box.appendChild(b);
+  }
+}
+function route(){
+  const h = location.hash.replace(/^#\/?/, '') || 'library';
+  const [view, rawId] = h.split('/');
+  const id = decodeURIComponent(rawId || '');
+  setNav(view);
+  window.scrollTo(0, 0);
+  switch (view){
+    case 'recipe': return viewRecipe(id);
+    case 'edit': return viewEdit(id);
+    case 'new': return viewNew();
+    case 'import': return viewImport();
+    case 'settings': return viewSettings();
+    default: return viewLibrary();
+  }
+}
+
+/* ================================================================
+   M1 — RECIPE LIBRARY (list, search, filter)
+   ================================================================ */
+function recipeMatches(r, q, scope){
+  if (!q) return true;
+  return q.toLowerCase().split(/\s+/).filter(Boolean).every(t => {
+    const inTitle = r.title.toLowerCase().includes(t);
+    const inTag = r.tags.some(x => x.includes(t));
+    const inIng = r.ingredients.some(i => i.item.toLowerCase().includes(t));
+    if (scope === 'title') return inTitle;
+    if (scope === 'tag') return inTag;
+    if (scope === 'ingredient') return inIng;
+    return inTitle || inTag || inIng;
+  });
+}
+function viewLibrary(){
+  setHeader('Recipes', { actions: [{ label: '+ New', aria: 'New recipe', go: '#/new', primary: true }] });
+  const L = state.lib;
+  const colls = uniq(state.recipes.flatMap(r => r.collections)).sort((a, b) => a.localeCompare(b));
+  if (L.coll && !colls.includes(L.coll)) L.coll = '';
+  if (!state.recipes.length){
+    main.innerHTML = '<div class="empty"><p>No recipes yet.</p>' +
+      '<button type="button" class="btn primary block" data-go="#/import">Import a recipe</button>' +
+      '<button type="button" class="btn block" data-go="#/new">Add one by hand</button></div>' + footer();
+    return;
+  }
+  main.innerHTML =
+    '<label for="q" class="sr">Search recipes</label>' +
+    '<input id="q" type="search" placeholder="Search recipes" autocomplete="off" enterkeyhint="search" value="' + esc(L.q) + '">' +
+    '<div class="seg" role="group" aria-label="Search in">' +
+      ['all', 'title', 'tag', 'ingredient'].map(s => '<button type="button" data-scope="' + s + '" aria-pressed="' + (L.scope === s) + '">' + cap(s) + '</button>').join('') +
+    '</div>' +
+    (colls.length ? '<div class="chips" role="group" aria-label="Collections"><button type="button" class="chip" data-coll="" aria-pressed="' + !L.coll + '">All</button>' +
+      colls.map(c => '<button type="button" class="chip" data-coll="' + esc(c) + '" aria-pressed="' + (L.coll === c) + '">' + esc(c) + '</button>').join('') + '</div>' : '') +
+    '<div class="row between"><span id="count" class="muted small" aria-live="polite"></span>' +
+      '<label class="inline small" for="sort">Sort <select id="sort">' +
+        [['updated', 'Recently updated'], ['title', 'Title A–Z'], ['rating', 'Rating']].map(([v, t]) => '<option value="' + v + '"' + (L.sort === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+      '</select></label></div>' +
+    '<ul id="list" class="cards"></ul>' + footer();
+
+  $('#q').addEventListener('input', e => { L.q = e.target.value; renderList(); });
+  $$('[data-scope]').forEach(b => b.onclick = () => { L.scope = b.dataset.scope; $$('[data-scope]').forEach(x => x.setAttribute('aria-pressed', x === b)); renderList(); });
+  $$('[data-coll]').forEach(b => b.onclick = () => { L.coll = b.dataset.coll; $$('[data-coll]').forEach(x => x.setAttribute('aria-pressed', x === b)); renderList(); });
+  $('#sort').onchange = e => { L.sort = e.target.value; renderList(); };
+  renderList();
+}
+function renderList(){
+  const L = state.lib;
+  let list = state.recipes.filter(r => (!L.coll || r.collections.includes(L.coll)) && recipeMatches(r, L.q.trim(), L.scope));
+  if (L.sort === 'title') list.sort((a, b) => a.title.localeCompare(b.title));
+  else if (L.sort === 'rating') list.sort((a, b) => b.rating - a.rating || a.title.localeCompare(b.title));
+  else list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  $('#count').textContent = list.length + ' of ' + state.recipes.length + ' recipes';
+  $('#list').innerHTML = list.length ? list.map(r => {
+    const time = (r.prepMin || 0) + (r.cookMin || 0);
+    const sub = [time ? fmtMin(time) : '', r.rating ? '★'.repeat(r.rating) : '', r.tags.slice(0, 3).join(', ')].filter(Boolean).join(' · ');
+    return '<li><a class="card-link" href="#/recipe/' + encodeURIComponent(r.id) + '">' +
+      (r.photo ? '<img class="thumb" src="' + esc(r.photo) + '" alt="" loading="lazy">' : '<span class="thumb" aria-hidden="true">🍽</span>') +
+      '<span><strong>' + esc(r.title || 'Untitled') + '</strong><span class="sub">' + esc(sub) + '</span></span></a></li>';
+  }).join('') : '<li class="muted">No matches.</li>';
+}
+
+/* ================================================================
+   M1 — RECIPE DETAIL
+   ================================================================ */
+function viewRecipe(id){
+  const r = byId(id);
+  if (!r){ setHeader('Not found', { back: '#/library' }); main.innerHTML = '<p>That recipe no longer exists.</p>' + footer(); return; }
+  setHeader(r.title || 'Recipe', { back: '#/library', actions: [{ label: 'Edit', go: '#/edit/' + encodeURIComponent(id) }] });
+  const chip = (attr, v) => '<button type="button" class="chip" ' + attr + '="' + esc(v) + '">' + esc(v) + '</button>';
+  main.innerHTML = '<article>' +
+    (r.photo ? '<img class="hero" src="' + esc(r.photo) + '" alt="Photo of ' + esc(r.title) + '">' : '') +
+    '<h2 class="rtitle">' + esc(r.title || 'Untitled') + '</h2>' +
+    starsHTML(r.rating) +
+    (metaLine(r) ? '<p class="muted">' + esc(metaLine(r)) + '</p>' : '') +
+    (isHttpUrl(r.sourceUrl) ? '<p><a class="btn" href="' + esc(r.sourceUrl) + '" target="_blank" rel="noopener noreferrer">Open source ↗</a> <span class="muted small">' + esc(hostOf(r.sourceUrl)) + '</span></p>' : '') +
+    (r.tags.length || r.collections.length ? '<div class="taglist" aria-label="Tags and collections">' +
+      r.collections.map(c => chip('data-coll', c)).join('') + r.tags.map(t => chip('data-tag', t)).join('') + '</div>' : '') +
+    '<h2>Ingredients</h2>' +
+    (r.ingredients.length ? '<ul class="ings">' + r.ingredients.map(i =>
+      '<li><span class="q">' + esc([fmtQty(i.qty), i.unit].filter(Boolean).join(' ')) + '</span> ' + esc(i.item) +
+      (i.note ? ' <span class="muted">— ' + esc(i.note) + '</span>' : '') + '</li>').join('') + '</ul>' : '<p class="muted">None.</p>') +
+    '<h2>Steps</h2>' +
+    (r.steps.length ? '<ol class="steps">' + r.steps.map(s => '<li>' + esc(s.text) + (s.timerSec ? ' <span class="badge">⏱ ' + fmtTimer(s.timerSec) + '</span>' : '') + '</li>').join('') + '</ol>' : '<p class="muted">None.</p>') +
+    (r.notes ? '<h2>Notes</h2><p class="notes">' + esc(r.notes) + '</p>' : '') +
+    '<p class="muted small">Added ' + fmtDate(r.createdAt) + ' · Updated ' + fmtDate(r.updatedAt) + '</p>' +
+    '</article>' + footer();
+
+  $$('.stars [data-star]').forEach(b => b.onclick = async () => {
+    const n = +b.dataset.star;
+    const rec = { ...r, rating: r.rating === n ? 0 : n, updatedAt: nowISO() };
+    try { await DB.put('recipes', rec); cacheUpsert(rec); viewRecipe(id); } catch (e){ toast('Save failed: ' + e.message); }
+  });
+  $$('[data-tag]').forEach(b => b.onclick = () => { state.lib = { ...state.lib, q: b.dataset.tag, scope: 'tag', coll: '' }; go('#/library'); });
+  $$('.taglist [data-coll]').forEach(b => b.onclick = () => { state.lib = { ...state.lib, q: '', coll: b.dataset.coll }; go('#/library'); });
+}
+
+/* ================================================================
+   M1 — RECIPE EDITOR (new / edit / imported draft)
+   ================================================================ */
+function viewEdit(id){
+  const r = byId(id);
+  if (!r){ setHeader('Not found', { back: '#/library' }); main.innerHTML = '<p>That recipe no longer exists.</p>' + footer(); return; }
+  renderEditor(JSON.parse(JSON.stringify(r)), { isNew: false, review: [] });
+}
+function viewNew(){
+  const p = state.pendingDraft; state.pendingDraft = null;
+  renderEditor(p ? p.recipe : blankRecipe(), { isNew: true, review: p ? p.review : [] });
+  if (p) state.dirty = true;     // imported draft is unsaved work
+}
+
+function renderEditor(draft, { isNew, review }){
+  state.draft = draft; state.draftIsNew = isNew; state.draftReview = review || []; state.dirty = false;
+  setHeader(isNew ? 'New recipe' : 'Edit recipe', { back: isNew ? '#/library' : '#/recipe/' + encodeURIComponent(draft.id) });
+  const d = draft;
+  const num = v => (v === null || v === undefined) ? '' : v;
+  main.innerHTML = '<form id="ed" novalidate>' +
+    (state.draftReview.length ? '<div class="notice" role="note"><strong>Check before saving (' + state.draftReview.length + ')</strong><ul>' +
+      state.draftReview.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' +
+      '<label class="check"><input type="checkbox" id="keep-review" checked> Keep these notes in the recipe\'s Notes</label></div>' : '') +
+    '<div id="ed-errors"></div>' +
+    '<label for="f-title">Title</label><input id="f-title" required value="' + esc(d.title) + '" autocomplete="off">' +
+    '<label for="f-photo">Photo</label><div class="photo-box" id="photo-box"></div>' +
+    '<label for="f-src">Source URL</label><input id="f-src" type="url" inputmode="url" placeholder="https://…" value="' + esc(d.sourceUrl) + '">' +
+    '<div class="grid3">' +
+      '<div><label for="f-serv">Servings</label><input id="f-serv" type="number" min="0" step="any" inputmode="decimal" value="' + num(d.servings) + '"></div>' +
+      '<div><label for="f-prep">Prep (min)</label><input id="f-prep" type="number" min="0" step="1" inputmode="numeric" value="' + num(d.prepMin) + '"></div>' +
+      '<div><label for="f-cook">Cook (min)</label><input id="f-cook" type="number" min="0" step="1" inputmode="numeric" value="' + num(d.cookMin) + '"></div>' +
+    '</div>' +
+    '<label>Rating</label><div id="ed-stars"></div>' +
+    '<label for="f-tags">Tags (comma-separated)</label><input id="f-tags" autocomplete="off" autocapitalize="none" value="' + esc(d.tags.join(', ')) + '">' +
+    '<label for="f-colls">Collections (comma-separated)</label><input id="f-colls" autocomplete="off" value="' + esc(d.collections.join(', ')) + '">' +
+    '<h2>Ingredients</h2><div id="ing-list"></div>' +
+    '<button type="button" class="btn block" id="add-ing">+ Add ingredient</button>' +
+    '<h2>Steps</h2><div id="step-list"></div>' +
+    '<button type="button" class="btn block" id="add-step">+ Add step</button>' +
+    '<label for="f-notes">Notes</label><textarea id="f-notes" rows="4">' + esc(d.notes) + '</textarea>' +
+    '<div class="sticky-actions">' +
+      '<button type="submit" class="btn primary">Save</button>' +
+      '<button type="button" class="btn" id="ed-cancel">Cancel</button>' +
+      (!isNew ? '<button type="button" class="btn danger" id="ed-del">Delete</button>' : '') +
+    '</div></form>' + footer();
+
+  renderPhoto(); renderEdStars(); renderIngRows(); renderStepRows();
+  const form = $('#ed');
+  form.addEventListener('input', () => { state.dirty = true; });
+  form.addEventListener('submit', e => { e.preventDefault(); saveDraft(); });
+  $('#add-ing').onclick = () => { syncEditor(); d.ingredients.push({ qty: null, qtyRaw: '', unit: '', item: '', note: '', aisle: '' }); renderIngRows(); state.dirty = true; $$('#ing-list [name=qty]').pop().focus(); };
+  $('#add-step').onclick = () => { syncEditor(); d.steps.push({ text: '', timerSec: null }); renderStepRows(); state.dirty = true; $$('#step-list textarea').pop().focus(); };
+  $('#ed-cancel').onclick = () => go(isNew ? '#/library' : '#/recipe/' + encodeURIComponent(d.id));
+  if (!isNew) $('#ed-del').onclick = deleteDraft;
+  $('#ing-list').addEventListener('click', e => rowAction(e, 'ingredients', renderIngRows));
+  $('#step-list').addEventListener('click', e => rowAction(e, 'steps', renderStepRows));
+}
+
+function renderPhoto(){
+  const d = state.draft, box = $('#photo-box');
+  box.innerHTML = (d.photo ? '<img src="' + esc(d.photo) + '" alt="Current photo">' : '') +
+    '<input id="f-photo" type="file" accept="image/*" class="sr">' +
+    '<label for="f-photo" class="btn" style="margin:0">' + (d.photo ? 'Change photo' : 'Add photo') + '</label>' +
+    (d.photo ? '<button type="button" class="btn danger" id="photo-rm">Remove</button>' : '');
+  $('#f-photo').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { d.photo = await fileToPhoto(f); state.dirty = true; renderPhoto(); } catch (err){ toast(err.message); }
+  };
+  if (d.photo) $('#photo-rm').onclick = () => { d.photo = ''; state.dirty = true; renderPhoto(); };
+}
+function renderEdStars(){
+  const box = $('#ed-stars');
+  box.innerHTML = starsHTML(state.draft.rating);
+  $$('[data-star]', box).forEach(b => b.onclick = () => {
+    const n = +b.dataset.star; state.draft.rating = state.draft.rating === n ? 0 : n; state.dirty = true; renderEdStars();
+  });
+}
+function rowBtns(kind, i, n){
+  return '<div class="row-actions">' +
+    '<button type="button" class="btn icon" data-act="up" data-i="' + i + '" aria-label="Move ' + kind + ' ' + (i + 1) + ' up"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+    '<button type="button" class="btn icon" data-act="down" data-i="' + i + '" aria-label="Move ' + kind + ' ' + (i + 1) + ' down"' + (i === n - 1 ? ' disabled' : '') + '>↓</button>' +
+    '<button type="button" class="btn icon danger" data-act="del" data-i="' + i + '" aria-label="Remove ' + kind + ' ' + (i + 1) + '">✕</button></div>';
+}
+function renderIngRows(){
+  const list = state.draft.ingredients, n = list.length;
+  $('#ing-list').innerHTML = list.map((g, i) => {
+    const q = g.qtyRaw !== undefined ? g.qtyRaw : fmtQty(g.qty, true);
+    const p = 'ing' + i;
+    return '<fieldset class="item-row" data-i="' + i + '"><legend>Ingredient ' + (i + 1) + '</legend><div class="ing-grid">' +
+      '<div><label for="' + p + 'q">Qty</label><input id="' + p + 'q" name="qty" autocomplete="off" placeholder="1 1/2" value="' + esc(q) + '"></div>' +
+      '<div><label for="' + p + 'u">Unit</label><input id="' + p + 'u" name="unit" list="unit-list" autocomplete="off" autocapitalize="none" value="' + esc(g.unit) + '"></div>' +
+      '<div><label for="' + p + 'i">Item</label><input id="' + p + 'i" name="item" autocomplete="off" value="' + esc(g.item) + '"></div>' +
+      '<div class="span"><label for="' + p + 'n">Note</label><input id="' + p + 'n" name="note" autocomplete="off" placeholder="chopped, to taste…" value="' + esc(g.note) + '"></div>' +
+      '</div>' + rowBtns('ingredient', i, n) + '</fieldset>';
+  }).join('') || '<p class="muted">No ingredients yet.</p>';
+}
+function renderStepRows(){
+  const list = state.draft.steps, n = list.length;
+  $('#step-list').innerHTML = list.map((s, i) => {
+    const t = s.timerRaw !== undefined ? s.timerRaw : (s.timerSec ? String(Math.round(s.timerSec / 6) / 10) : '');
+    return '<fieldset class="item-row" data-i="' + i + '"><legend>Step ' + (i + 1) + '</legend>' +
+      '<label for="st' + i + '" class="sr">Step ' + (i + 1) + ' text</label><textarea id="st' + i + '" name="text" rows="3">' + esc(s.text) + '</textarea>' +
+      '<label for="stt' + i + '">Timer (minutes, optional)</label><input id="stt' + i + '" name="timer" inputmode="decimal" autocomplete="off" value="' + esc(t) + '">' +
+      rowBtns('step', i, n) + '</fieldset>';
+  }).join('') || '<p class="muted">No steps yet.</p>';
+}
+function rowAction(e, key, rerender){
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  syncEditor();
+  const arr = state.draft[key], i = +b.dataset.i, act = b.dataset.act;
+  if (act === 'del') arr.splice(i, 1);
+  else if (act === 'up' && i > 0) [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
+  else if (act === 'down' && i < arr.length - 1) [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]];
+  state.dirty = true; rerender();
+}
+/** Copy form fields into state.draft (raw strings kept for qty/timer until save). */
+function syncEditor(){
+  const d = state.draft;
+  d.title = $('#f-title').value;
+  d.sourceUrl = $('#f-src').value.trim();
+  d._serv = $('#f-serv').value; d._prep = $('#f-prep').value; d._cook = $('#f-cook').value;
+  d._tags = $('#f-tags').value; d._colls = $('#f-colls').value;
+  d.notes = $('#f-notes').value;
+  d.ingredients = $$('#ing-list .item-row').map(row => {
+    const old = d.ingredients[+row.dataset.i] || {};
+    const v = n => row.querySelector('[name=' + n + ']').value;
+    return { qty: old.qty ?? null, qtyRaw: v('qty').trim(), unit: v('unit').trim(), item: v('item').trim(), note: v('note').trim(), aisle: old.aisle || '' };
+  });
+  d.steps = $$('#step-list .item-row').map(row => ({
+    text: row.querySelector('[name=text]').value.trim(), timerRaw: row.querySelector('[name=timer]').value.trim()
+  }));
+}
+async function saveDraft(){
+  syncEditor();
+  const d = state.draft, errs = [];
+  $$('#ed [aria-invalid]').forEach(el => el.removeAttribute('aria-invalid'));
+  const bad = (el, msg) => { if (el) el.setAttribute('aria-invalid', 'true'); errs.push([el, msg]); };
+  const numOrNull = (raw, el, label, int) => {
+    if (raw === '' || raw === undefined) return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0){ bad(el, label + ' must be a positive number'); return null; }
+    return int ? Math.round(n) : n;
+  };
+  if (!d.title.trim()) bad($('#f-title'), 'Title is required');
+  if (d.sourceUrl && !isHttpUrl(d.sourceUrl)) bad($('#f-src'), 'Source URL must start with http:// or https://');
+  const out = {
+    id: d.id, title: d.title.trim(), photo: d.photo || '', sourceUrl: d.sourceUrl,
+    servings: numOrNull(d._serv, $('#f-serv'), 'Servings'), prepMin: numOrNull(d._prep, $('#f-prep'), 'Prep', true), cookMin: numOrNull(d._cook, $('#f-cook'), 'Cook', true),
+    ingredients: [], steps: [],
+    tags: uniq(toList(d._tags).map(t => t.toLowerCase())), collections: uniq(toList(d._colls)),
+    rating: d.rating || 0, notes: d.notes, nutrition: d.nutrition || {},
+    createdAt: d.createdAt || nowISO(), updatedAt: nowISO()
+  };
+  const ingRows = $$('#ing-list .item-row');
+  d.ingredients.forEach((g, i) => {
+    if (!g.qtyRaw && !g.unit && !g.item && !g.note) return;   // drop blank rows
+    let qty = null;
+    if (g.qtyRaw){ qty = parseQty(g.qtyRaw); if (qty === null) bad(ingRows[i]?.querySelector('[name=qty]'), 'Ingredient ' + (i + 1) + ': qty "' + g.qtyRaw + '" is not a number (use 1.5 or 1 1/2)'); }
+    if (!g.item) bad(ingRows[i]?.querySelector('[name=item]'), 'Ingredient ' + (i + 1) + ': item is required');
+    out.ingredients.push({ qty, unit: g.unit, item: g.item, note: g.note, aisle: g.aisle || '' });
+  });
+  const stepRows = $$('#step-list .item-row');
+  d.steps.forEach((s, i) => {
+    if (!s.text && !s.timerRaw) return;
+    let timerSec = null;
+    if (s.timerRaw){ const m = Number(s.timerRaw); if (!Number.isFinite(m) || m <= 0) bad(stepRows[i]?.querySelector('[name=timer]'), 'Step ' + (i + 1) + ': timer must be minutes, e.g. 25'); else timerSec = Math.round(m * 60); }
+    if (!s.text) bad(stepRows[i]?.querySelector('[name=text]'), 'Step ' + (i + 1) + ': text is required');
+    out.steps.push({ text: s.text, timerSec });
+  });
+  if (errs.length){
+    $('#ed-errors').innerHTML = '<div class="error" role="alert">Fix ' + errs.length + ' problem' + (errs.length > 1 ? 's' : '') + ':<ul>' + errs.map(e => '<li>' + esc(e[1]) + '</li>').join('') + '</ul></div>';
+    (errs[0][0] || $('#ed-errors')).focus();
+    return;
+  }
+  if (state.draftReview.length && $('#keep-review')?.checked)
+    out.notes = (out.notes ? out.notes.replace(/\s+$/, '') + '\n\n' : '') + 'Import review:\n' + state.draftReview.map(x => '• ' + x).join('\n');
+  const rec = normalizeRecipe(out).recipe;                    // final schema guard
+  try {
+    await DB.put('recipes', rec);
+    cacheUpsert(rec);
+    state.dirty = false;
+    toast('Saved');
+    go('#/recipe/' + encodeURIComponent(rec.id));
+  } catch (e){ toast('Save failed: ' + e.message); }
+}
+async function deleteDraft(){
+  const d = state.draft;
+  if (!confirm('Delete "' + (d.title || 'this recipe') + '"? This cannot be undone.')) return;
+  try {
+    await DB.del('recipes', d.id);
+    state.recipes = state.recipes.filter(r => r.id !== d.id);
+    state.dirty = false; toast('Deleted'); go('#/library');
+  } catch (e){ toast('Delete failed: ' + e.message); }
+}
+
+/* ================================================================
+   M2 — IMPORT (paste JSON from chat, paste plain text)
+   ================================================================ */
+function viewImport(){
+  setHeader('Import');
+  const canPaste = !!(navigator.clipboard && navigator.clipboard.readText);
+  const pasteBtn = id => canPaste ? '<button type="button" class="btn" data-paste="' + id + '">Paste</button>' : '';
+  main.innerHTML =
+    '<section class="card"><h2>Recipe JSON from chat</h2>' +
+      '<p class="muted small">Paste the JSON block Claude produced in the Larder project.</p>' +
+      '<label for="imp-json">Recipe JSON</label>' +
+      '<textarea id="imp-json" rows="7" autocapitalize="none" autocorrect="off" spellcheck="false"></textarea>' +
+      '<div class="row">' + pasteBtn('imp-json') + '<button type="button" class="btn primary" id="imp-json-go">Check JSON</button></div>' +
+      '<div id="imp-json-out"></div></section>' +
+    '<section class="card"><h2>Plain text</h2>' +
+      '<p class="muted small">Paste a recipe copied from a page, note, or message. It opens in the editor for checking.</p>' +
+      '<label for="imp-url">Source URL (optional)</label><input id="imp-url" type="url" inputmode="url" placeholder="https://…">' +
+      '<label for="imp-text">Recipe text</label><textarea id="imp-text" rows="10"></textarea>' +
+      '<div class="row">' + pasteBtn('imp-text') + '<button type="button" class="btn primary" id="imp-text-go">Parse text</button></div>' +
+      '<div id="imp-text-out"></div></section>' + footer();
+
+  $$('[data-paste]').forEach(b => b.onclick = () => pasteInto($('#' + b.dataset.paste)));
+  $('#imp-json-go').onclick = importJSON;
+  $('#imp-text-go').onclick = () => {
+    const url = $('#imp-url').value.trim(), text = $('#imp-text').value;
+    const out = $('#imp-text-out');
+    if (!text.trim()){ out.innerHTML = '<div class="error" role="alert">Paste some recipe text first.</div>'; return; }
+    if (url && !isHttpUrl(url)){ out.innerHTML = '<div class="error" role="alert">Source URL must start with http:// or https://</div>'; return; }
+    const p = parseRecipeText(text, url);
+    const n = normalizeRecipe(p.recipe, { newId: true });
+    if (!n.recipe.title) n.recipe.title = '';
+    openDraft(n.recipe, [...p.review, ...n.issues.filter(x => x !== 'Missing title'), ...(n.recipe.sourceUrl ? [] : ['No source URL'])]);
+  };
+}
+function openDraft(recipe, review){
+  const dup = state.recipes.find(r => r.title && r.title.toLowerCase() === recipe.title.toLowerCase());
+  if (dup) review.unshift('A recipe named "' + dup.title + '" already exists. Saving creates a second copy.');
+  state.pendingDraft = { recipe, review: uniq(review) };
+  state.dirty = false;
+  location.hash = '#/new';
+}
+function importJSON(){
+  const out = $('#imp-json-out');
+  const res = parseRecipeJSON($('#imp-json').value);
+  if (res.error){ out.innerHTML = '<div class="error" role="alert">' + esc(res.error) + '</div>'; return; }
+  const items = res.recipes.map(n => ({ recipe: n.recipe, review: [...n.issues, ...n.review, ...(n.recipe.sourceUrl ? [] : ['No source URL'])] }));
+  if (items.length === 1){ openDraft(items[0].recipe, items[0].review); return; }
+  state.pendingBulk = items;
+  out.innerHTML = '<p>' + items.length + ' recipes found:</p><ul>' + items.map(x =>
+    '<li>' + esc(x.recipe.title || 'Untitled') + (x.review.length ? ' <span class="muted small">(' + x.review.length + ' to check)</span>' : '') + '</li>').join('') + '</ul>' +
+    '<p class="muted small">Bulk import saves without opening the editor. Review notes are added to each recipe\'s Notes.</p>' +
+    '<button type="button" class="btn primary block" id="bulk-go">Import all ' + items.length + '</button>';
+  $('#bulk-go').onclick = async () => {
+    const recs = state.pendingBulk.map(x => {
+      const r = x.recipe;
+      if (!r.title) r.title = 'Untitled import';
+      if (x.review.length) r.notes = (r.notes ? r.notes + '\n\n' : '') + 'Import review:\n' + x.review.map(s => '• ' + s).join('\n');
+      return r;
+    });
+    try {
+      await DB.putMany('recipes', recs);
+      recs.forEach(cacheUpsert); state.pendingBulk = null;
+      toast('Imported ' + recs.length + ' recipes'); go('#/library');
+    } catch (e){ toast('Import failed: ' + e.message); }
+  };
+}
+
+/* ================================================================
+   SETTINGS — backup export/import, storage, offline status
+   ================================================================ */
+function buildBackup(){
+  return {
+    app: 'Larder', kind: 'full-backup', schemaVersion: SCHEMA_VERSION, appVersion: APP_VERSION, exportedAt: nowISO(),
+    data: { recipes: state.recipes },
+    health: {}     // reserved: M9 health data is kept in this separate block
+  };
+}
+async function exportBackup(){
+  // Built from the in-memory cache, synchronously, so iOS keeps the tap "user activation" for the share sheet.
+  const name = 'larder-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  const file = new File([JSON.stringify(buildBackup(), null, 1)], name, { type: 'application/json' });
+  let done = false;
+  if (navigator.canShare && navigator.canShare({ files: [file] })){
+    try { await navigator.share({ files: [file], title: name }); done = true; }
+    catch (e){ if (e.name === 'AbortError') return; }
+  }
+  if (!done){
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  await DB.setMeta('lastExport', nowISO());
+  toast('Backup exported');
+  if (location.hash === '#/settings') viewSettings();
+}
+function readBackupFile(file){
+  const out = $('#imp-out');
+  const fr = new FileReader();
+  fr.onerror = () => { out.innerHTML = '<div class="error" role="alert">Could not read the file.</div>'; };
+  fr.onload = () => {
+    let data;
+    try { data = JSON.parse(fr.result); } catch (e){ out.innerHTML = '<div class="error" role="alert">Not valid JSON: ' + esc(e.message) + '</div>'; return; }
+    if (!data || data.app !== 'Larder' || data.kind !== 'full-backup' || !data.data || !Array.isArray(data.data.recipes)){
+      out.innerHTML = '<div class="error" role="alert">This is not a Larder backup file. To add a single recipe, use Import.</div>'; return;
+    }
+    if (data.schemaVersion > SCHEMA_VERSION){
+      out.innerHTML = '<div class="error" role="alert">Backup is from a newer Larder (schema ' + esc(data.schemaVersion) + '). Update the app first.</div>'; return;
+    }
+    const recipes = data.data.recipes.map(r => normalizeRecipe(r).recipe).filter(r => r.title);
+    const skipped = data.data.recipes.length - recipes.length;
+    state.pendingBackup = { recipes };
+    out.innerHTML = '<div class="notice"><p><strong>' + recipes.length + ' recipes</strong> in file, exported ' + esc(fmtDate(data.exportedAt)) +
+      (skipped ? '. ' + skipped + ' unreadable record(s) will be skipped.' : '.') + '</p></div>' +
+      '<button type="button" class="btn primary block" id="bk-merge">Merge (keep the newer copy of each recipe)</button>' +
+      '<button type="button" class="btn danger block" id="bk-replace">Replace everything on this device</button>';
+    $('#bk-merge').onclick = mergeBackup;
+    $('#bk-replace').onclick = replaceBackup;
+  };
+  fr.readAsText(file);
+}
+async function mergeBackup(){
+  const incoming = state.pendingBackup.recipes;
+  const toPut = incoming.filter(r => { const cur = byId(r.id); return !cur || r.updatedAt > cur.updatedAt; });
+  try {
+    await DB.putMany('recipes', toPut);
+    toPut.forEach(cacheUpsert); state.pendingBackup = null;
+    toast('Merged: ' + toPut.length + ' added or updated, ' + (incoming.length - toPut.length) + ' unchanged');
+    viewSettings();
+  } catch (e){ toast('Merge failed: ' + e.message); }
+}
+async function replaceBackup(){
+  const incoming = state.pendingBackup.recipes;
+  if (!confirm('Replace all ' + state.recipes.length + ' recipes on this device with the ' + incoming.length + ' in the file? Recipes not in the file will be deleted. This cannot be undone.')) return;
+  try {
+    await DB.replaceAll('recipes', incoming);
+    state.recipes = incoming.slice(); state.pendingBackup = null;
+    toast('Restored ' + incoming.length + ' recipes'); viewSettings();
+  } catch (e){ toast('Restore failed (nothing changed): ' + e.message); }
+}
+async function viewSettings(){
+  setHeader('Settings');
+  const last = await DB.getMeta('lastExport').catch(() => null);
+  const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted().catch(() => null) : null;
+  const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate().catch(() => null) : null;
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const swState = !('serviceWorker' in navigator) ? 'Not supported in this browser'
+    : navigator.serviceWorker.controller ? 'Active — app works offline' : 'Not active (sw.js missing, or first load — reload once)';
+  main.innerHTML =
+    '<section class="card"><h2>Backup</h2>' +
+      '<p>' + state.recipes.length + ' recipes on this device. Last export: <strong>' + (last ? esc(fmtDate(last)) : 'never') + '</strong>.</p>' +
+      '<button type="button" class="btn primary block" id="exp">Export full backup (JSON)</button>' +
+      '<input id="imp-file" type="file" accept="application/json,.json" class="sr">' +
+      '<label for="imp-file" class="btn block">Import backup file…</label>' +
+      '<div id="imp-out"></div></section>' +
+    '<section class="card"><h2>Storage</h2>' +
+      '<p>Persistent storage: <strong>' + (persisted === null ? 'unknown' : persisted ? 'granted' : 'not granted') + '</strong>' +
+      (est && est.usage ? ' · using ' + (est.usage / 1048576).toFixed(1) + ' MB' : '') + '</p>' +
+      '<p>Installed as an app: <strong>' + (standalone ? 'yes' : 'no') + '</strong></p>' +
+      (!standalone ? '<p class="muted small">Install Larder so the browser treats its data as app data: Chrome menu ⋮ › Install app (or Add to Home screen). On iPhone: Share › Add to Home Screen.</p>' : '') +
+      (persisted === false ? '<p class="muted small">Without persistent storage, the browser may clear Larder\'s data if the phone runs low on space. Export backups regularly.</p>' : '') +
+      (persisted === false ? '<button type="button" class="btn block" id="persist">Request persistent storage</button>' : '') +
+    '</section>' +
+    '<section class="card"><h2>Offline</h2><p>' + esc(swState) + '</p></section>' +
+    '<section class="card"><h2>About</h2><p class="small">Larder v' + APP_VERSION + ', schema ' + SCHEMA_VERSION + '. All data stays in this browser on this device. Nothing is sent anywhere.</p></section>' +
+    footer();
+  $('#exp').onclick = exportBackup;
+  $('#imp-file').onchange = e => { const f = e.target.files[0]; if (f) readBackupFile(f); e.target.value = ''; };
+  const pb = $('#persist');
+  if (pb) pb.onclick = async () => { const ok = await navigator.storage.persist().catch(() => false); toast(ok ? 'Persistent storage granted' : 'Browser declined. Install to Home Screen and try again.'); viewSettings(); };
+}
+
+/* ================================================================
+   PWA — icon, manifest, service worker
+   ================================================================ */
+function setupPWA(){
+  try {
+    // Draw the icon at each size Android/iOS want. Letter sits inside the 80% maskable safe zone.
+    const draw = size => {
+      const c = document.createElement('canvas'); c.width = c.height = size;
+      const x = c.getContext('2d');
+      x.fillStyle = '#2f5d50'; x.fillRect(0, 0, size, size);
+      x.fillStyle = '#f7f5f0'; x.font = 'bold ' + Math.round(size * 0.55) + 'px Georgia, serif';
+      x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText('L', size / 2, size * 0.54);
+      return c.toDataURL('image/png');
+    };
+    const i180 = draw(180), i192 = draw(192), i512 = draw(512);
+    const l = document.createElement('link'); l.rel = 'apple-touch-icon'; l.href = i180; document.head.appendChild(l);
+    const base = location.href.split('#')[0];
+    const manifest = { name: 'Larder', short_name: 'Larder', start_url: base, scope: base.replace(/[^/]*$/, ''),
+      display: 'standalone', background_color: '#f7f5f0', theme_color: '#2f5d50',
+      icons: [
+        { src: i192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: i512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: i512, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+      ] };
+    const m = document.createElement('link'); m.rel = 'manifest';
+    m.href = 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify(manifest));
+    document.head.appendChild(m);
+  } catch { /* cosmetic only */ }
+  if ('serviceWorker' in navigator && location.protocol === 'https:')
+    navigator.serviceWorker.register('./sw.js').catch(() => { /* sw.js not deployed: online-only */ });
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+
+/* ================================================================
+   BOOT
+   ================================================================ */
+async function boot(){
+  const units = $('#unit-list');
+  units.innerHTML = Object.keys(UNIT_ALIASES).map(u => '<option value="' + esc(u) + '">').join('');
+  $$('nav.tabs [data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
+  main.addEventListener('click', e => { const b = e.target.closest('main [data-go]'); if (b) go(b.dataset.go); });
+  window.addEventListener('beforeunload', e => { if (state.dirty){ e.preventDefault(); e.returnValue = ''; } });
+  try {
+    await DB.open();
+    state.recipes = (await DB.getAll('recipes')).map(r => normalizeRecipe(r).recipe);
+    if (!(await DB.getMeta('schema'))) await DB.setMeta('schema', { version: SCHEMA_VERSION, createdBy: APP_VERSION, at: nowISO() });
+  } catch (e){
+    setHeader('Larder');
+    main.innerHTML = '<div class="error" role="alert">Storage unavailable: ' + esc(e.message) + '. Incognito/Private mode blocks storage on some browsers. Open Larder in a normal tab.</div>';
+    return;
+  }
+  setupPWA();
+  // Android system back / swipe-back fires hashchange directly (bypassing go()). Guard unsaved edits here.
+  let currentHash = location.hash;
+  window.addEventListener('hashchange', () => {
+    if (state.dirty && location.hash !== currentHash){
+      if (!confirm('Discard unsaved changes?')){ history.pushState(null, '', currentHash); return; }
+      state.dirty = false;
+    }
+    currentHash = location.hash;
+    route();
+  });
+  route();
+}
+boot();
+</script>
+</body>
+</html>
