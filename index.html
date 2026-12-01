@@ -5,11 +5,18 @@
  Single-file PWA: HTML + CSS + vanilla JS. No frameworks, no build.
  Storage: IndexedDB in this browser only. No backend, no accounts,
  no analytics. All IndexedDB access goes through the DB wrapper.
- Companion file: sw.js (offline cache). index.html registers it if
+ Companion files: sw.js (offline cache), manifest.webmanifest, icon-192.png, icon-512.png (install). index.html registers it if
  it is deployed in the same folder; without it the app still works
  online.
 
  CHANGELOG
+ v0.1.2  2026-12-01  schema v1 (no schema change)
+   - Android install fix: app manifest and icons are now real files
+     (manifest.webmanifest, icon-192.png, icon-512.png). The old
+     generated manifest made Chrome create a browser shortcut
+     instead of a full app (opened with the address bar).
+   - Removed the in-page icon/manifest generator.
+
  v0.1.1  2026-11-27  schema v1 (no schema change)
    - Android: system back / swipe-back now asks before discarding
      unsaved editor changes (was silently lost).
@@ -47,8 +54,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Larder">
 <meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <!-- CSP: no third-party scripts. connect-src includes USDA FoodData Central for M8. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.nal.usda.gov; manifest-src 'self' data:; worker-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.nal.usda.gov; manifest-src 'self'; worker-src 'self'">
 <title>Larder</title>
 <style>
 /* ================= THEME ================= */
@@ -188,7 +198,7 @@ input[type="checkbox"]{width:24px;height:24px;min-height:0;margin:0;accent-color
 /* ================================================================
    CONSTANTS
    ================================================================ */
-const APP_VERSION = '0.1.1';
+const APP_VERSION = '0.1.2';
 const SCHEMA_VERSION = 1;          // IndexedDB version == schema version
 const DB_NAME = 'larder';
 
@@ -1178,31 +1188,8 @@ async function viewSettings(){
    PWA — icon, manifest, service worker
    ================================================================ */
 function setupPWA(){
-  try {
-    // Draw the icon at each size Android/iOS want. Letter sits inside the 80% maskable safe zone.
-    const draw = size => {
-      const c = document.createElement('canvas'); c.width = c.height = size;
-      const x = c.getContext('2d');
-      x.fillStyle = '#2f5d50'; x.fillRect(0, 0, size, size);
-      x.fillStyle = '#f7f5f0'; x.font = 'bold ' + Math.round(size * 0.55) + 'px Georgia, serif';
-      x.textAlign = 'center'; x.textBaseline = 'middle';
-      x.fillText('L', size / 2, size * 0.54);
-      return c.toDataURL('image/png');
-    };
-    const i180 = draw(180), i192 = draw(192), i512 = draw(512);
-    const l = document.createElement('link'); l.rel = 'apple-touch-icon'; l.href = i180; document.head.appendChild(l);
-    const base = location.href.split('#')[0];
-    const manifest = { name: 'Larder', short_name: 'Larder', start_url: base, scope: base.replace(/[^/]*$/, ''),
-      display: 'standalone', background_color: '#f7f5f0', theme_color: '#2f5d50',
-      icons: [
-        { src: i192, sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: i512, sizes: '512x512', type: 'image/png', purpose: 'any' },
-        { src: i512, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
-      ] };
-    const m = document.createElement('link'); m.rel = 'manifest';
-    m.href = 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify(manifest));
-    document.head.appendChild(m);
-  } catch { /* cosmetic only */ }
+  // Manifest + icons are real files (manifest.webmanifest, icon-192.png, icon-512.png), linked in <head>.
+  // Android Chrome needs fetchable files to build a full app install; a generated data: manifest only makes a shortcut.
   if ('serviceWorker' in navigator && location.protocol === 'https:')
     navigator.serviceWorker.register('./sw.js').catch(() => { /* sw.js not deployed: online-only */ });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
